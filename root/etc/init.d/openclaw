@@ -10,9 +10,8 @@ EXTRA_HELP="    setup            下载 Node.js 并安装 OpenClaw
         status_service   显示服务状态
         restart_gateway  仅重启 Gateway 实例 (不影响 Web PTY)"
 
-NODE_BASE="/opt/openclaw/node"
-OC_GLOBAL="/opt/openclaw/global"
-OC_DATA="/opt/openclaw/data"
+. /usr/share/openclaw/oc-lib.sh
+NODE_BASE="$OC_NODE_BASE"
 
 # ── OverlayFS 兼容性修复 ──
 # Docker bind mount (/overlay/upper/opt/docker) 会导致 /opt 不可写
@@ -27,8 +26,8 @@ _oc_fix_opt() {
 }
 _oc_fix_opt
 
-NODE_BIN="${NODE_BASE}/bin/node"
-CONFIG_FILE="${OC_DATA}/.openclaw/openclaw.json"
+NODE_BIN="$OC_NODE"
+CONFIG_FILE="$OC_CONFIG"
 
 # PTY 监听地址跟 uci 的 bind 走；解析不出来就退回回环，宁可不连也不裸奔。
 _pty_bind_host() {
@@ -45,41 +44,7 @@ _pty_bind_host() {
 }
 
 get_oc_entry() {
-local search_dirs="${OC_GLOBAL}/lib/node_modules/openclaw
-${OC_GLOBAL}/node_modules/openclaw
-${NODE_BASE}/lib/node_modules/openclaw"
-
-# pnpm 全局安装路径形如: $OC_GLOBAL/5/node_modules/openclaw
-for ver_dir in "${OC_GLOBAL}"/*/node_modules/openclaw; do
-[ -d "$ver_dir" ] && search_dirs="$search_dirs
-$ver_dir"
-done
-
-# v2026.3.8: 跟随符号链接解析真实包路径 (pnpm store / symlinked wrappers)
-for link_dir in "${OC_GLOBAL}/lib/node_modules/openclaw" "${OC_GLOBAL}/node_modules/openclaw"; do
-	[ -L "$link_dir" ] && {
-		local real_dir=$(readlink -f "$link_dir" 2>/dev/null)
-		[ -n "$real_dir" ] && [ -d "$real_dir" ] && search_dirs="$search_dirs
-$real_dir"
-	}
-done
-
-local d _tmpf
-_tmpf=$(mktemp)
-echo "$search_dirs" > "$_tmpf"
-while read -r d; do
-[ -z "$d" ] && continue
-if [ -f "${d}/openclaw.mjs" ]; then
-echo "${d}/openclaw.mjs"
-rm -f "$_tmpf"
-return
-elif [ -f "${d}/dist/cli.js" ]; then
-echo "${d}/dist/cli.js"
-rm -f "$_tmpf"
-return
-fi
-done < "$_tmpf"
-rm -f "$_tmpf"
+	oc_find_entry && printf '%s\n' "$OC_ENTRY"
 }
 
 patch_iframe_headers() {

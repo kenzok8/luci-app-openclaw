@@ -11,30 +11,18 @@ CYAN='\033[0;36m'; BOLD='\033[1m'; DIM='\033[2m'; NC='\033[0m'
 # ── 端口检查兼容函数 (ss 或 netstat) ──
 # check_port_listening <port> — 检查端口是否在监听，返回 0/1
 check_port_listening() {
-	local p="$1"
-	if command -v ss >/dev/null 2>&1; then
-		ss -ltn 2>/dev/null | grep -q ":${p} "
-	else
-		netstat -tln 2>/dev/null | grep -q ":${p} "
-	fi
+	oc_port_listening "$1"
 }
 # get_pid_by_port <port> — 获取监听指定端口的进程 PID
 get_pid_by_port() {
-	local p="$1"
-	if command -v ss >/dev/null 2>&1; then
-		ss -tlnp 2>/dev/null | grep ":${p} " | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1
-	else
-		netstat -tlnp 2>/dev/null | grep ":${p} " | sed -n 's|.* \([0-9]*\)/.*|\1|p' | head -1
-	fi
+	oc_pid_by_port "$1"
 }
 
-# ── 路径 (OpenWrt 适配) ──
-NODE_BASE="${NODE_BASE:-/opt/openclaw/node}"
-OC_GLOBAL="${OC_GLOBAL:-/opt/openclaw/global}"
-OC_DATA="${OC_DATA:-/opt/openclaw/data}"
-NODE_BIN="${NODE_BASE}/bin/node"
-OC_STATE_DIR="${OC_DATA}/.openclaw"
-CONFIG_FILE="${OC_STATE_DIR}/openclaw.json"
+# ── 路径与环境 ──
+. /usr/share/openclaw/oc-lib.sh
+NODE_BASE="$OC_NODE_BASE"
+NODE_BIN="$OC_NODE"
+CONFIG_FILE="$OC_CONFIG"
 
 export HOME="$OC_DATA"
 export OPENCLAW_HOME="$OC_DATA"
@@ -43,23 +31,8 @@ export OPENCLAW_CONFIG_PATH="$CONFIG_FILE"
 export NODE_ICU_DATA="${NODE_BASE}/share/icu"
 export PATH="${NODE_BASE}/bin:${OC_GLOBAL}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-# ── 查找 openclaw 入口 ──
-OC_PKG_DIR=""
-for d in "${OC_GLOBAL}/lib/node_modules/openclaw" "${OC_GLOBAL}/node_modules/openclaw" "${NODE_BASE}/lib/node_modules/openclaw"; do
-	if [ -d "$d" ]; then
-		OC_PKG_DIR="$d"
-		break
-	fi
-done
-
-OC_ENTRY=""
-if [ -n "$OC_PKG_DIR" ]; then
-	if [ -f "${OC_PKG_DIR}/openclaw.mjs" ]; then
-		OC_ENTRY="${OC_PKG_DIR}/openclaw.mjs"
-	elif [ -f "${OC_PKG_DIR}/dist/cli.js" ]; then
-		OC_ENTRY="${OC_PKG_DIR}/dist/cli.js"
-	fi
-fi
+# 入口探测结果给 oc_cmd 用
+oc_find_entry
 
 # 所有 JSON 读写都走 oc-json.mjs：不在 shell 里拼 JS，也不在每个调用点复制 chown
 # ocjson [--file <路径>] <子命令> [参数...]

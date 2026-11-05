@@ -3,11 +3,7 @@
 # Called via ubus file.exec from the LuCI frontend
 
 . /lib/functions.sh 2>/dev/null || true
-
-OC_NODE="/opt/openclaw/node/bin/node"
-OC_DATA="/opt/openclaw/data"
-OC_GLOBAL="/opt/openclaw/global"
-OC_CONFIG="${OC_DATA}/.openclaw/openclaw.json"
+. /usr/share/openclaw/oc-lib.sh
 
 # JSON 字符串转义：line 把换行折成空格（单行字段），block 把换行写成 \n（日志）
 # 逐字符处理，不用 gsub 替换，避免各版 awk 对替换串里的反斜杠解释不一致。
