@@ -9,9 +9,28 @@ OC_DATA="/opt/openclaw/data"
 OC_GLOBAL="/opt/openclaw/global"
 OC_CONFIG="${OC_DATA}/.openclaw/openclaw.json"
 
-# ── JSON helper: escape string for JSON output ──
+# JSON 字符串转义：line 把换行折成空格（单行字段），block 把换行写成 \n（日志）
+# 逐字符处理，不用 gsub 替换，避免各版 awk 对替换串里的反斜杠解释不一致。
+json_escape() {
+	awk -v mode="$1" '
+		BEGIN { ORS = ""; bs = sprintf("%c", 92); out = "" }
+		{
+			if (NR > 1) out = out (mode == "block" ? bs "n" : " ")
+			line = $0
+			for (i = 1; i <= length(line); i++) {
+				c = substr(line, i, 1)
+				if (c == "\\") out = out bs bs
+				else if (c == "\"") out = out bs "\""
+				else if (c == "\t") out = out bs "t"
+				else if (c == "\r") out = out bs "r"
+				else out = out c
+			}
+		}
+		END { printf "%s", out }'
+}
+
 json_esc() {
-	printf '%s' "$1" | sed 's/\\/\\\\/g;s/"/\\"/g;s/	/\\t/g' | tr '\n' ' '
+	printf '%s' "$1" | json_escape line
 }
 
 # 作业进度：setup 与 plugin_upgrade 共用同一套 /tmp/<prefix>.{log,pid,exit}
@@ -31,7 +50,7 @@ job_state() {
 	elif [ "$exit_code" = "0" ]; then state="success"
 	elif [ "$exit_code" -gt 0 ] 2>/dev/null; then state="failed"
 	fi
-	log_escaped=$(printf '%s' "$log" | sed 's/\\/\\\\/g;s/"/\\"/g;s/	/\\t/g' | tr '\n' '\\' | sed 's/\\/\\n/g')
+	log_escaped=$(printf '%s' "$log" | json_escape block)
 	printf '{"state":"%s","exit_code":%s,"log":"%s"}\n' "$state" "$exit_code" "$log_escaped"
 }
 
