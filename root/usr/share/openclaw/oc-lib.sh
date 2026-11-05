@@ -60,3 +60,16 @@ oc_find_entry() {
 	fi
 	[ -n "$OC_ENTRY" ]
 }
+
+# oc_version_gt <a> <b> — a 比 b 新时输出 1，否则 0；按点分段当数字比
+oc_version_gt() {
+	awk -v a="$1" -v b="$2" 'BEGIN {
+		n = split(a, A, "."); m = split(b, B, "."); L = (n > m ? n : m)
+		for (i = 1; i <= L; i++) {
+			x = A[i] + 0; y = B[i] + 0
+			if (x > y) { print 1; exit }
+			if (x < y) { print 0; exit }
+		}
+		print 0
+	}'
+}

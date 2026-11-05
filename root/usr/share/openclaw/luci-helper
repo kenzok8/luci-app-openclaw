@@ -306,7 +306,8 @@ check_update)
 		release_notes=$(printf '%s' "$gh_json" | jsonfilter -e '@.body' 2>/dev/null)
 	fi
 
-	if [ -n "$plugin_current" ] && [ -n "$plugin_latest" ] && [ "$plugin_current" != "$plugin_latest" ]; then
+	# 只有线上版本确实更新才算有更新：本地跑在发布版前面时不该提示升级
+	if [ -n "$plugin_current" ] && [ -n "$plugin_latest" ] && [ "$(oc_version_gt "$plugin_latest" "$plugin_current")" = "1" ]; then
 		has_update=true
 	fi
 
