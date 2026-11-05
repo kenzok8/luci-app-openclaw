@@ -14,6 +14,27 @@ json_esc() {
 	printf '%s' "$1" | sed 's/\\/\\\\/g;s/"/\\"/g;s/	/\\t/g' | tr '\n' ' '
 }
 
+# 作业进度：setup 与 plugin_upgrade 共用同一套 /tmp/<prefix>.{log,pid,exit}
+# job_state <prefix> — 输出 state/exit_code/log 的 JSON
+job_state() {
+	local prefix="$1" log="" running=false pid exit_code=-1 state=idle log_escaped
+	[ -f "/tmp/${prefix}.log" ] && log=$(cat "/tmp/${prefix}.log" 2>/dev/null)
+	if [ -f "/tmp/${prefix}.pid" ]; then
+		pid=$(cat "/tmp/${prefix}.pid" 2>/dev/null | tr -d '[:space:]')
+		[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && running=true
+	fi
+	if [ "$running" = "false" ] && [ -f "/tmp/${prefix}.exit" ]; then
+		exit_code=$(cat "/tmp/${prefix}.exit" 2>/dev/null | tr -d '[:space:]')
+		[ -z "$exit_code" ] && exit_code=-1
+	fi
+	if [ "$running" = "true" ]; then state="running"
+	elif [ "$exit_code" = "0" ]; then state="success"
+	elif [ "$exit_code" -gt 0 ] 2>/dev/null; then state="failed"
+	fi
+	log_escaped=$(printf '%s' "$log" | sed 's/\\/\\\\/g;s/"/\\"/g;s/	/\\t/g' | tr '\n' '\\' | sed 's/\\/\\n/g')
+	printf '{"state":"%s","exit_code":%s,"log":"%s"}\n' "$state" "$exit_code" "$log_escaped"
+}
+
 # ── Port listening check (ss or netstat) ──
 port_listening() {
 	local p="$1"
@@ -248,31 +269,7 @@ setup)
 # SETUP_LOG — poll setup progress
 # ═══════════════════════════════════════════
 setup_log)
-	log=""
-	[ -f /tmp/openclaw-setup.log ] && log=$(cat /tmp/openclaw-setup.log 2>/dev/null)
-
-	running=false
-	if [ -f /tmp/openclaw-setup.pid ]; then
-		pid=$(cat /tmp/openclaw-setup.pid 2>/dev/null | tr -d '[:space:]')
-		[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && running=true
-	fi
-
-	exit_code=-1
-	if [ "$running" = "false" ] && [ -f /tmp/openclaw-setup.exit ]; then
-		exit_code=$(cat /tmp/openclaw-setup.exit 2>/dev/null | tr -d '[:space:]')
-		[ -z "$exit_code" ] && exit_code=-1
-	fi
-
-	state="idle"
-	if [ "$running" = "true" ]; then state="running"
-	elif [ "$exit_code" = "0" ]; then state="success"
-	elif [ "$exit_code" -gt 0 ] 2>/dev/null; then state="failed"
-	fi
-
-	# Escape log for JSON
-	log_escaped=$(printf '%s' "$log" | sed 's/\\/\\\\/g;s/"/\\"/g;s/	/\\t/g' | tr '\n' '\\' | sed 's/\\/\\n/g')
-
-	printf '{"state":"%s","exit_code":%s,"log":"%s"}\n' "$state" "${exit_code}" "$log_escaped"
+	job_state openclaw-setup
 	;;
 
 # ═══════════════════════════════════════════
@@ -382,29 +379,7 @@ plugin_upgrade)
 # PLUGIN_UPGRADE_LOG — poll upgrade progress
 # ═══════════════════════════════════════════
 plugin_upgrade_log)
-	log=""
-	[ -f /tmp/openclaw-plugin-upgrade.log ] && log=$(cat /tmp/openclaw-plugin-upgrade.log 2>/dev/null)
-
-	running=false
-	if [ -f /tmp/openclaw-plugin-upgrade.pid ]; then
-		pid=$(cat /tmp/openclaw-plugin-upgrade.pid 2>/dev/null | tr -d '[:space:]')
-		[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && running=true
-	fi
-
-	exit_code=-1
-	if [ "$running" = "false" ] && [ -f /tmp/openclaw-plugin-upgrade.exit ]; then
-		exit_code=$(cat /tmp/openclaw-plugin-upgrade.exit 2>/dev/null | tr -d '[:space:]')
-		[ -z "$exit_code" ] && exit_code=-1
-	fi
-
-	state="idle"
-	if [ "$running" = "true" ]; then state="running"
-	elif [ "$exit_code" = "0" ]; then state="success"
-	elif [ "$exit_code" -gt 0 ] 2>/dev/null; then state="failed"
-	fi
-
-	log_escaped=$(printf '%s' "$log" | sed 's/\\/\\\\/g;s/"/\\"/g;s/	/\\t/g' | tr '\n' '\\' | sed 's/\\/\\n/g')
-	printf '{"state":"%s","exit_code":%s,"log":"%s"}\n' "$state" "${exit_code}" "$log_escaped"
+	job_state openclaw-plugin-upgrade
 	;;
 
 *)
