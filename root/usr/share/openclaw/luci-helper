@@ -299,18 +299,15 @@ check_update)
 	[ -f "/usr/share/openclaw/VERSION" ] && plugin_current=$(cat /usr/share/openclaw/VERSION 2>/dev/null | tr -d '[:space:]')
 
 	plugin_latest="" release_notes="" has_update=false
+	repo=$(uci -q get openclaw.main.update_repo)
+	[ -n "$repo" ] || repo="kenzok8/luci-app-openclaw"
 
 	gh_json=$(curl -sf --connect-timeout 5 --max-time 10 \
-		'https://api.github.com/repos/10000ge10000/luci-app-openclaw/releases/latest' 2>/dev/null)
-
-	if [ -n "$gh_json" ] && [ -x "$OC_NODE" ]; then
-		eval $(echo "$gh_json" | "$OC_NODE" -e "
-try{const d=JSON.parse(require('fs').readFileSync('/dev/stdin','utf8'));
-const tag=(d.tag_name||'').replace(/^v/,'').trim();
-const body=(d.body||'').replace(/\\\\/g,'\\\\\\\\').replace(/\"/g,'\\\\\"').replace(/\\n/g,'\\\\n');
-console.log('plugin_latest=\"'+tag+'\"');
-console.log('release_notes=\"'+body+'\"');
-}catch(e){}" 2>/dev/null)
+		"https://api.github.com/repos/${repo}/releases/latest" 2>/dev/null)
+	# jsonfilter 是 libubox 自带的，不必等 Node.js 装好就能查版本
+	if [ -n "$gh_json" ]; then
+		plugin_latest=$(printf '%s' "$gh_json" | jsonfilter -e '@.tag_name' 2>/dev/null | sed 's/^v//')
+		release_notes=$(printf '%s' "$gh_json" | jsonfilter -e '@.body' 2>/dev/null)
 	fi
 
 	if [ -n "$plugin_current" ] && [ -n "$plugin_latest" ] && [ "$plugin_current" != "$plugin_latest" ]; then
@@ -320,10 +317,11 @@ console.log('release_notes=\"'+body+'\"');
 	cat <<JSON
 {
 	"status": "ok",
-	"plugin_current": "$plugin_current",
-	"plugin_latest": "$plugin_latest",
+	"repo": "$(json_esc "$repo")",
+	"plugin_current": "$(json_esc "$plugin_current")",
+	"plugin_latest": "$(json_esc "$plugin_latest")",
 	"plugin_has_update": $has_update,
-	"release_notes": "$release_notes"
+	"release_notes": "$(json_esc "$release_notes")"
 }
 JSON
 	;;
@@ -362,32 +360,42 @@ plugin_upgrade)
 	version="$2"
 	[ -z "$version" ] && { echo '{"status":"error","message":"missing version"}'; exit 1; }
 	echo "$version" | grep -qE '^[0-9.]+$' || { echo '{"status":"error","message":"invalid version"}'; exit 1; }
+	repo=$(uci -q get openclaw.main.update_repo)
+	[ -n "$repo" ] || repo="kenzok8/luci-app-openclaw"
 
 	: > /tmp/openclaw-plugin-upgrade.log
 	: > /tmp/openclaw-plugin-upgrade.exit
 	: > /tmp/openclaw-plugin-upgrade.pid
 
-	run_url="https://github.com/10000ge10000/luci-app-openclaw/releases/download/v${version}/luci-app-openclaw_${version}.run"
+	# apk 和 opkg 的包名规则不同，各取对应资产
+	if command -v apk >/dev/null 2>&1; then
+		pkg_file="/tmp/luci-app-openclaw-${version}.apk"
+		pkg_url="https://github.com/${repo}/releases/download/v${version}/luci-app-openclaw-${version}.apk"
+	else
+		pkg_file="/tmp/luci-app-openclaw_${version}.ipk"
+		pkg_url="https://github.com/${repo}/releases/download/v${version}/luci-app-openclaw_${version}_all.ipk"
+	fi
 
-	( echo "Downloading plugin v${version}..." > /tmp/openclaw-plugin-upgrade.log
-	  curl -sL --connect-timeout 15 --max-time 120 -o /tmp/luci-app-openclaw-update.run "$run_url" >> /tmp/openclaw-plugin-upgrade.log 2>&1
-	  RC=$?
-	  if [ $RC -ne 0 ]; then
-	    echo "Download failed (curl exit: $RC)" >> /tmp/openclaw-plugin-upgrade.log
-	    echo $RC > /tmp/openclaw-plugin-upgrade.exit
+	( echo "下载 $(basename "$pkg_url")..." > /tmp/openclaw-plugin-upgrade.log
+	  if ! curl -fsSL --connect-timeout 15 --max-time 180 -o "$pkg_file" "$pkg_url" >> /tmp/openclaw-plugin-upgrade.log 2>&1; then
+	    echo "下载失败" >> /tmp/openclaw-plugin-upgrade.log
+	    rm -f "$pkg_file"
+	    echo 1 > /tmp/openclaw-plugin-upgrade.exit
+	  elif [ ! -s "$pkg_file" ]; then
+	    echo "下载的文件为空，已中止" >> /tmp/openclaw-plugin-upgrade.log
+	    rm -f "$pkg_file"
+	    echo 1 > /tmp/openclaw-plugin-upgrade.exit
 	  else
-	    fsize=$(wc -c < /tmp/luci-app-openclaw-update.run 2>/dev/null | tr -d ' ')
-	    if [ "${fsize:-0}" -lt 10000 ] 2>/dev/null; then
-	      echo "File too small (${fsize} bytes), download may have failed" >> /tmp/openclaw-plugin-upgrade.log
-	      echo 1 > /tmp/openclaw-plugin-upgrade.exit
+	    echo "下载完成，开始安装..." >> /tmp/openclaw-plugin-upgrade.log
+	    if command -v apk >/dev/null 2>&1; then
+	      apk add --allow-untrusted -U "$pkg_file" >> /tmp/openclaw-plugin-upgrade.log 2>&1
 	    else
-	      echo "Download complete (${fsize} bytes), installing..." >> /tmp/openclaw-plugin-upgrade.log
-	      sh /tmp/luci-app-openclaw-update.run >> /tmp/openclaw-plugin-upgrade.log 2>&1
-	      RC2=$?
-	      echo $RC2 > /tmp/openclaw-plugin-upgrade.exit
-	      [ $RC2 -eq 0 ] && echo "✅ Plugin upgrade complete!" >> /tmp/openclaw-plugin-upgrade.log
+	      opkg install "$pkg_file" >> /tmp/openclaw-plugin-upgrade.log 2>&1
 	    fi
-	    [ -f /tmp/luci-app-openclaw-update.run ] && unlink /tmp/luci-app-openclaw-update.run
+	    RC=$?
+	    rm -f "$pkg_file"
+	    echo $RC > /tmp/openclaw-plugin-upgrade.exit
+	    [ $RC -eq 0 ] && echo "插件升级完成" >> /tmp/openclaw-plugin-upgrade.log
 	  fi
 	) &
 	echo $! > /tmp/openclaw-plugin-upgrade.pid

@@ -8,6 +8,11 @@ PKG_NAME:=luci-app-openclaw
 PKG_VERSION:=2026.03.30
 PKG_RELEASE:=1
 
+# VERSION 供状态页和升级检测读取；打包时按 PKG_VERSION 生成，仓库里不存副本
+define Build/Prepare
+	echo '$(PKG_VERSION)' > ./root/usr/share/openclaw/VERSION
+endef
+
 PKG_MAINTAINER:=kenzok8
 PKG_LICENSE:=GPL-3.0
 
