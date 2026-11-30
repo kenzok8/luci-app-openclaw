@@ -7,12 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2026.03.30)'
+        description: 'Release tag (e.g. v2026.11.30)'
         required: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
 
@@ -30,11 +31,135 @@ jobs:
           else
             TAG="${GITHUB_REF_NAME}"
           fi
-          # Strip leading 'v'
           VER="${TAG#v}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
-          echo "Building IPK for ${TAG} (version ${VER})"
+          echo "Building packages for ${TAG} (version ${VER})"
+
+      - name: Assemble data tree & compile i18n
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+
+          mkdir -p _build/data
+          cp -a root/. _build/data/
+
+          mkdir -p _build/data/usr/share/openclaw
+          printf '%s\n' "${VER}" > _build/data/usr/share/openclaw/VERSION
+
+          mkdir -p _build/data/www
+          cp -a htdocs/. _build/data/www/
+
+          mkdir -p _build/data/usr/lib/lua/luci
+          cp -a luasrc/. _build/data/usr/lib/lua/luci/
+
+          # 将 po/zh_Hans/openclaw.po 编译为 LuCI 二进制 .lmo
+          if [ -f po/zh_Hans/openclaw.po ]; then
+            mkdir -p _build/data/usr/lib/lua/luci/i18n
+            python3 - po/zh_Hans/openclaw.po _build/data/usr/lib/lua/luci/i18n/openclaw.zh-cn.lmo <<'PY'
+          import ast, struct, sys
+
+          def sfh_hash(data: bytes) -> int:
+              n = len(data)
+              if n == 0:
+                  return 0
+              h = n & 0xFFFFFFFF
+              rem = n & 3
+              n >>= 2
+              pos = 0
+              for _ in range(n):
+                  h = (h + (data[pos] | (data[pos + 1] << 8))) & 0xFFFFFFFF
+                  tmp = (((data[pos + 2] | (data[pos + 3] << 8)) << 11) ^ h) & 0xFFFFFFFF
+                  h = ((h << 16) ^ tmp) & 0xFFFFFFFF
+                  h = (h + (h >> 11)) & 0xFFFFFFFF
+                  pos += 4
+              if rem == 3:
+                  h = (h + (data[pos] | (data[pos + 1] << 8))) & 0xFFFFFFFF
+                  h ^= (h << 16) & 0xFFFFFFFF
+                  h ^= ((data[pos + 2] if data[pos + 2] < 128 else data[pos + 2] - 256) << 18) & 0xFFFFFFFF
+                  h = (h + (h >> 11)) & 0xFFFFFFFF
+              elif rem == 2:
+                  h = (h + (data[pos] | (data[pos + 1] << 8))) & 0xFFFFFFFF
+                  h ^= (h << 11) & 0xFFFFFFFF
+                  h = (h + (h >> 17)) & 0xFFFFFFFF
+              elif rem == 1:
+                  b = data[pos] if data[pos] < 128 else data[pos] - 256
+                  h = (h + b) & 0xFFFFFFFF
+                  h ^= (h << 10) & 0xFFFFFFFF
+                  h = (h + (h >> 1)) & 0xFFFFFFFF
+              h ^= (h << 3) & 0xFFFFFFFF
+              h = (h + (h >> 5)) & 0xFFFFFFFF
+              h ^= (h << 4) & 0xFFFFFFFF
+              h = (h + (h >> 17)) & 0xFFFFFFFF
+              h ^= (h << 25) & 0xFFFFFFFF
+              h = (h + (h >> 6)) & 0xFFFFFFFF
+              return h & 0xFFFFFFFF
+
+          def parse_po(path: str):
+              entries = {}
+              cur = None
+              msgid = msgstr = None
+              def flush():
+                  nonlocal msgid, msgstr
+                  if msgid and msgstr:
+                      entries[msgid] = msgstr
+                  msgid = msgstr = None
+              with open(path, 'r', encoding='utf-8') as f:
+                  for raw in f:
+                      line = raw.strip()
+                      if not line or line.startswith('#'):
+                          if not line:
+                              flush()
+                              cur = None
+                          continue
+                      if line.startswith('msgid '):
+                          flush()
+                          cur = 'id'
+                          msgid = ast.literal_eval(line[6:].strip())
+                      elif line.startswith('msgstr '):
+                          cur = 'str'
+                          msgstr = ast.literal_eval(line[7:].strip())
+                      elif line.startswith('"'):
+                          val = ast.literal_eval(line)
+                          if cur == 'id':
+                              msgid = (msgid or '') + val
+                          elif cur == 'str':
+                              msgstr = (msgstr or '') + val
+              flush()
+              return entries
+
+          entries = parse_po(sys.argv[1])
+          blob = bytearray()
+          index = []
+          for k, v in entries.items():
+              kb = k.encode('utf-8')
+              vb = v.encode('utf-8')
+              kh = sfh_hash(kb)
+              vh = sfh_hash(vb)
+              if kh == vh:
+                  continue
+              off = len(blob)
+              blob.extend(vb)
+              pad = (4 - (len(vb) % 4)) % 4
+              blob.extend(b'\x00' * pad)
+              index.append((kh, vh, off, len(vb)))
+          index.sort(key=lambda x: x[0])
+          idx_offset = len(blob)
+          with open(sys.argv[2], 'wb') as out:
+              out.write(blob)
+              for kh, vh, off, ln in index:
+                  out.write(struct.pack('>IIII', kh, vh, off, ln))
+              out.write(struct.pack('>I', idx_offset))
+          print(f'Compiled {len(index)} translations -> {sys.argv[2]}')
+          PY
+          fi
+
+          chmod 0755 _build/data/etc/init.d/openclaw 2>/dev/null || true
+          chmod 0755 _build/data/etc/uci-defaults/99-openclaw 2>/dev/null || true
+          chmod 0755 _build/data/usr/bin/openclaw-env 2>/dev/null || true
+          chmod 0755 _build/data/usr/share/openclaw/oc-config.sh 2>/dev/null || true
+          chmod 0755 _build/data/usr/share/openclaw/oc-json.mjs 2>/dev/null || true
+          chmod 0755 _build/data/usr/share/openclaw/luci-helper 2>/dev/null || true
+          chmod 0755 _build/data/usr/share/openclaw/web-pty.js 2>/dev/null || true
 
       - name: Build IPK
         id: build
@@ -43,39 +168,8 @@ jobs:
           PKG="luci-app-openclaw"
           IPK="${PKG}_${VER}_all.ipk"
 
-          # ── Assemble data tree ──
-          mkdir -p _build/data
-          # root/ → data/
-          cp -a root/. _build/data/
-          # VERSION → /usr/share/openclaw/VERSION for the LuCI status view.
-          # Use the release tag version so generated packages report their actual release.
-          mkdir -p _build/data/usr/share/openclaw
-          printf '%s\n' "${VER}" > _build/data/usr/share/openclaw/VERSION
-          # htdocs/ → data/www/luci-static/...
-          mkdir -p _build/data/www
-          cp -a htdocs/. _build/data/www/
-          # luasrc/ → data/usr/lib/lua/luci/
-          mkdir -p _build/data/usr/lib/lua/luci
-          cp -a luasrc/. _build/data/usr/lib/lua/luci/
-          # po/ → data/usr/share/luci/i18n/
-          if [ -d po ]; then
-            mkdir -p _build/data/usr/share/luci/i18n
-            find po -name "*.po" | while read f; do
-              lang=$(basename "$(dirname "$f")")
-              cp "$f" "_build/data/usr/share/luci/i18n/${PKG}.${lang}.po"
-            done
-          fi
-
-          chmod 0755 _build/data/etc/init.d/openclaw 2>/dev/null || true
-          chmod 0755 _build/data/etc/uci-defaults/99-openclaw 2>/dev/null || true
-          chmod 0755 _build/data/usr/bin/openclaw-env 2>/dev/null || true
-          chmod 0755 _build/data/usr/share/openclaw/oc-config.sh 2>/dev/null || true
-          chmod 0755 _build/data/usr/share/openclaw/luci-helper 2>/dev/null || true
-          chmod 0755 _build/data/usr/share/openclaw/web-pty.js 2>/dev/null || true
-
-          # ── control ──
           mkdir -p _build/control
-          SIZE=$(du -sk _build/data | awk '{print $1}')
+          SIZE=$(du -sb _build/data | awk '{print $1}')
           cat > _build/control/control <<EOF
           Package: ${PKG}
           Version: ${VER}
@@ -84,34 +178,31 @@ jobs:
           Depends: luci-compat, luci-base, curl, openssl-util
           Section: luci
           Priority: optional
+          Installed-Size: ${SIZE}
           Description: OpenClaw AI Gateway LuCI plugin for OpenWrt
           EOF
-          # Trim leading whitespace from heredoc indentation
           sed -i 's/^[[:space:]]*//' _build/control/control
 
-          cat > _build/control/conffiles <<'EOF'
-          /etc/config/openclaw
-          EOF
+          printf '/etc/config/openclaw\n' > _build/control/conffiles
 
-          # postinst: initialize defaults and clear LuCI caches so the new view appears immediately
           cat > _build/control/postinst <<'POSTINST'
           #!/bin/sh
-          [ -n "$IPKG_INSTROOT" ] || {
-            ( . /etc/uci-defaults/99-openclaw ) && rm -f /etc/uci-defaults/99-openclaw
-          }
-          rm -f /tmp/luci-indexcache 2>/dev/null
-          rm -rf /tmp/luci-modulecache 2>/dev/null
+          if [ -z "$IPKG_INSTROOT" ]; then
+            [ -f /etc/uci-defaults/99-openclaw ] && ( . /etc/uci-defaults/99-openclaw ) && rm -f /etc/uci-defaults/99-openclaw
+            rm -rf /tmp/luci-indexcache /tmp/luci-indexcache.* /tmp/luci-modulecache 2>/dev/null
+            /etc/init.d/rpcd reload >/dev/null 2>&1 || true
+          fi
           exit 0
           POSTINST
+          sed -i 's/^          //' _build/control/postinst
           chmod 0755 _build/control/postinst
 
-          # ── Pack tarballs ──
           ( cd _build/control && tar --numeric-owner --owner=0 --group=0 -czf ../control.tar.gz . )
           ( cd _build/data    && tar --numeric-owner --owner=0 --group=0 -czf ../data.tar.gz    . )
 
-          # ── Build ipk (ar archive) ──
-          echo "2.0" > _build/debian-binary
-          ar rcs "${IPK}" _build/debian-binary _build/control.tar.gz _build/data.tar.gz
+          # OpenWrt opkg 标准外层使用 gzip tar，兼容全版本 opkg
+          printf '2.0\n' > _build/debian-binary
+          ( cd _build && tar --numeric-owner --owner=0 --group=0 -czf "../${IPK}" ./debian-binary ./control.tar.gz ./data.tar.gz )
 
           ls -lh "${IPK}"
           echo "ipk=${IPK}" >> "$GITHUB_OUTPUT"
@@ -123,7 +214,6 @@ jobs:
           PKG="luci-app-openclaw"
           APK="${PKG}-${VER}.apk"
 
-          # OpenWrt apk packages store conffile/list metadata under /lib/apk/packages.
           mkdir -p _build/data/lib/apk/packages _build/apk-scripts
           ( cd _build/data && find . \( -type f -o -type l \) | sed 's#^\./#/#' | sort ) > "_build/${PKG}.list"
           mv "_build/${PKG}.list" "_build/data/lib/apk/packages/${PKG}.list"
@@ -136,27 +226,33 @@ jobs:
 
           cat > _build/apk-scripts/post-install <<'POSTINSTALL'
           #!/bin/sh
-          [ -n "$IPKG_INSTROOT" ] || {
-            ( . /etc/uci-defaults/99-openclaw ) && rm -f /etc/uci-defaults/99-openclaw
-          }
-          rm -f /tmp/luci-indexcache 2>/dev/null
-          rm -rf /tmp/luci-modulecache 2>/dev/null
+          if [ -z "$IPKG_INSTROOT" ]; then
+            [ -f /etc/uci-defaults/99-openclaw ] && ( . /etc/uci-defaults/99-openclaw ) && rm -f /etc/uci-defaults/99-openclaw
+            rm -rf /tmp/luci-indexcache /tmp/luci-indexcache.* /tmp/luci-modulecache 2>/dev/null
+            /etc/init.d/rpcd reload >/dev/null 2>&1 || true
+          fi
           exit 0
           POSTINSTALL
+          sed -i 's/^          //' _build/apk-scripts/post-install
           chmod 0755 _build/apk-scripts/post-install
 
           cat > _build/apk-scripts/post-upgrade <<'POSTUPGRADE'
           #!/bin/sh
-          rm -f /tmp/luci-indexcache 2>/dev/null
-          rm -rf /tmp/luci-modulecache 2>/dev/null
+          if [ -z "$IPKG_INSTROOT" ]; then
+            [ -f /etc/uci-defaults/99-openclaw ] && ( . /etc/uci-defaults/99-openclaw ) && rm -f /etc/uci-defaults/99-openclaw
+            rm -rf /tmp/luci-indexcache /tmp/luci-indexcache.* /tmp/luci-modulecache 2>/dev/null
+            /etc/init.d/rpcd reload >/dev/null 2>&1 || true
+          fi
           exit 0
           POSTUPGRADE
+          sed -i 's/^          //' _build/apk-scripts/post-upgrade
           chmod 0755 _build/apk-scripts/post-upgrade
 
           cat > _build/apk-scripts/pre-deinstall <<'PREDEINSTALL'
           #!/bin/sh
           exit 0
           PREDEINSTALL
+          sed -i 's/^          //' _build/apk-scripts/pre-deinstall
           chmod 0755 _build/apk-scripts/pre-deinstall
 
           docker run --rm \
@@ -184,12 +280,17 @@ jobs:
           ls -lh "${APK}"
           echo "apk=${APK}" >> "$GITHUB_OUTPUT"
 
-      - name: Generate release notes
+      - name: Generate SHA256SUMS & release notes
         id: notes
         run: |
           VER="${{ steps.ver.outputs.version }}"
           TAG="${{ steps.ver.outputs.tag }}"
-          # Collect commits since previous tag
+          IPK="${{ steps.build.outputs.ipk }}"
+          APK="${{ steps.apk.outputs.apk }}"
+
+          sha256sum "${IPK}" "${APK}" > SHA256SUMS
+          cat SHA256SUMS
+
           PREV_TAG=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || echo "")
           if [ -n "$PREV_TAG" ]; then
             CHANGES=$(git log --oneline "${PREV_TAG}..${TAG}" 2>/dev/null | head -20 || echo "See commit history")
@@ -204,23 +305,23 @@ jobs:
 
           ### 安装
 
-          在 OpenWrt 路由器上运行（推荐）：
+          在 OpenWrt 路由器上运行（自动识别 apk / opkg）：
 
           \`\`\`sh
           sh -c "\$(wget -qO- https://cdn.jsdelivr.net/gh/kenzok8/luci-app-openclaw@main/scripts/install.sh)"
           \`\`\`
 
-          opkg 系统手动下载安装：
+          OpenWrt 24.10 及以前（opkg）：
 
           \`\`\`sh
-          wget -O /tmp/luci-app-openclaw.ipk https://github.com/kenzok8/luci-app-openclaw/releases/download/${TAG}/luci-app-openclaw_${VER}_all.ipk
+          wget -O /tmp/luci-app-openclaw.ipk https://github.com/kenzok8/luci-app-openclaw/releases/download/${TAG}/${IPK}
           opkg install --force-reinstall /tmp/luci-app-openclaw.ipk
           \`\`\`
 
-          apk 系统手动下载安装：
+          OpenWrt 25.12+（apk）：
 
           \`\`\`sh
-          wget -O /tmp/luci-app-openclaw.apk https://github.com/kenzok8/luci-app-openclaw/releases/download/${TAG}/luci-app-openclaw-${VER}.apk
+          wget -O /tmp/luci-app-openclaw.apk https://github.com/kenzok8/luci-app-openclaw/releases/download/${TAG}/${APK}
           apk add --allow-untrusted /tmp/luci-app-openclaw.apk
           \`\`\`
 
@@ -230,16 +331,14 @@ jobs:
           ${CHANGES}
           \`\`\`
 
-          ### 支持架构
+          ### 校验
 
-          | 架构 | 说明 |
-          |------|------|
-          | all/noarch | LuCI 插件（架构无关）|
+          发布资产附带 \`SHA256SUMS\`，安装前可用 \`sha256sum -c SHA256SUMS\` 核对。
 
           > Node.js musl 二进制见 [node-bins](https://github.com/kenzok8/luci-app-openclaw/releases/tag/node-bins) release
           EOF
 
-      - name: Create GitHub Release
+      - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -247,14 +346,21 @@ jobs:
           IPK="${{ steps.build.outputs.ipk }}"
           APK="${{ steps.apk.outputs.apk }}"
 
-          # Delete existing release if present (e.g. re-running on same tag)
-          gh release delete "${TAG}" --repo "$GITHUB_REPOSITORY" --yes 2>/dev/null || true
+          if gh release view "${TAG}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "${TAG}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "luci-app-openclaw ${TAG}" \
+              --notes-file release_notes.md
+            gh release upload "${TAG}" \
+              "${IPK}" "${APK}" SHA256SUMS \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+          else
+            gh release create "${TAG}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "luci-app-openclaw ${TAG}" \
+              --notes-file release_notes.md \
+              "${IPK}" "${APK}" SHA256SUMS
+          fi
 
-          gh release create "${TAG}" \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "luci-app-openclaw ${TAG}" \
-            --notes-file release_notes.md \
-            "${IPK}" \
-            "${APK}"
-
-          echo "Released ${IPK} and ${APK} as ${TAG}"
+          echo "Released ${IPK}, ${APK}, and SHA256SUMS as ${TAG}"

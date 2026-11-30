@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       node_version:
-        description: 'Node.js version (e.g. 22.16.0)'
+        description: 'Node.js version (e.g. 24.18.0)'
         required: false
         default: ''
       keep_versions:
@@ -42,10 +42,9 @@ jobs:
         id: arches
         run: |
           VER="${{ steps.ver.outputs.version }}"
-          # All arch names use the full "linux-<arch>-musl" format matching the upstream filename
-          # x64 is always included; arm64 and armv7l are probed first
+          # openclaw-env 仅支持 x86_64 与 aarch64
           ARCHS="linux-x64-musl"
-          for ARCH in linux-arm64-musl linux-armv7l-musl; do
+          for ARCH in linux-arm64-musl; do
             URL="https://unofficial-builds.nodejs.org/download/release/v${VER}/node-v${VER}-${ARCH}.tar.gz"
             HTTP_CODE=$(curl -o /dev/null -s -w "%{http_code}" -L "$URL")
             if [ "$HTTP_CODE" = "200" ]; then
@@ -92,11 +91,14 @@ jobs:
             echo "Need to upload missing binaries for v${VER}."
           fi
 
-      - name: Download Node.js musl binaries
+      - name: Download & verify Node.js musl binaries
         if: steps.check.outputs.skip == 'false'
         run: |
           VER="${{ steps.ver.outputs.version }}"
           ARCHS="${{ steps.arches.outputs.archs }}"
+
+          SHASUMS_URL="https://unofficial-builds.nodejs.org/download/release/v${VER}/SHASUMS256.txt"
+          curl -fsSL "$SHASUMS_URL" -o SHASUMS256.txt || { echo "ERROR: Failed to download SHASUMS256.txt"; exit 1; }
 
           echo "Downloading Node.js v${VER} musl builds..."
           for ARCH in $ARCHS; do
@@ -106,7 +108,7 @@ jobs:
             curl -fsSL "$URL" -o "$FILE" || { echo "ERROR: Failed to download ${FILE}"; exit 1; }
           done
 
-          # Verify each file is a real tarball (> 10 MB)
+          # 校验文件大小与官方 SHASUMS256.txt
           for ARCH in $ARCHS; do
             FILE="node-v${VER}-${ARCH}.tar.gz"
             SIZE=$(stat -c%s "$FILE")
@@ -114,7 +116,11 @@ jobs:
               echo "ERROR: ${FILE} too small (${SIZE} bytes) — likely a 404 page"
               exit 1
             fi
-            echo "  OK: ${FILE} (${SIZE} bytes)"
+            EXPECT=$(awk -v f="$FILE" '$2 == f { print $1; exit }' SHASUMS256.txt)
+            [ -n "$EXPECT" ] || { echo "ERROR: ${FILE} not listed in SHASUMS256.txt"; exit 1; }
+            ACTUAL=$(sha256sum "$FILE" | awk '{print $1}')
+            [ "$EXPECT" = "$ACTUAL" ] || { echo "ERROR: SHA256 mismatch for ${FILE}"; exit 1; }
+            echo "  OK: ${FILE} (${SIZE} bytes, sha256 verified)"
           done
 
       - name: Create or update node-bins release
@@ -161,11 +167,11 @@ jobs:
             exit 0
           fi
 
-          # Group assets by Node.js version (e.g. "22.16.0")
+          # Group assets by Node.js version (e.g. "24.18.0")
           declare -A VER_ASSETS
           while IFS=' ' read -r ID NAME; do
-            # Extract version from filenames like node-v22.16.0-linux-x64-musl.tar.gz
-            VER_KEY=$(echo "$NAME" | sed -E 's/node-v([0-9]+\.[0-9]+\.[0-9]+)-.*/\1/')
+            [[ "$NAME" =~ ^node-v([0-9]+\.[0-9]+\.[0-9]+)- ]] || continue
+            VER_KEY="${BASH_REMATCH[1]}"
             VER_ASSETS["$VER_KEY"]+="$ID "
           done < /tmp/assets.txt
 
